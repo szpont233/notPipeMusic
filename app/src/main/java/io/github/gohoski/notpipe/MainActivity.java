@@ -2,12 +2,15 @@ package io.github.gohoski.notpipe;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.AsyncTask;
 import android.os.Bundle;
 import android.os.Handler;
 import android.text.Editable;
+import android.text.InputType;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -23,6 +26,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.widget.AbsListView;
 import android.widget.AdapterView;
 import android.widget.AutoCompleteTextView;
+import android.widget.EditText;
 import android.widget.GridView;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageButton;
@@ -1331,7 +1335,40 @@ public class MainActivity extends Activity implements InstancesUpdater.OnInstanc
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         getMenuInflater().inflate(R.menu.menu_main, menu);
+        menu.findItem(R.id.menu_audio_test).setVisible(BuildConfig.DEBUG && NotPipe.SDK >= 10);
         return true;
+    }
+
+    private void showAudioPlaybackTest() {
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        input.setHint(R.string.audio_test_url);
+        final Intent playback = new Intent(this, AudioPlaybackService.class);
+
+        final android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.audio_test)
+                .setView(input)
+                .setPositiveButton(R.string.audio_test_play, null)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setNeutralButton(R.string.audio_test_stop, new DialogInterface.OnClickListener() {
+                    public void onClick(DialogInterface dialog, int which) {
+                        stopService(playback);
+                    }
+                })
+                .create();
+        dialog.show();
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(new View.OnClickListener() {
+            public void onClick(View view) {
+                Uri url = Uri.parse(input.getText().toString().trim());
+                if (!AudioPlaybackService.isRemoteUrl(url)) {
+                    input.setError(getString(R.string.audio_test_invalid_url));
+                    return;
+                }
+                startService(playback.setData(url));
+                dialog.dismiss();
+            }
+        });
     }
 
     @Override
@@ -1399,7 +1436,10 @@ public class MainActivity extends Activity implements InstancesUpdater.OnInstanc
 
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
-        if (item.getItemId() == R.id.menu_settings) {
+        if (item.getItemId() == R.id.menu_audio_test && BuildConfig.DEBUG && NotPipe.SDK >= 10) {
+            showAudioPlaybackTest();
+            return true;
+        } else if (item.getItemId() == R.id.menu_settings) {
             startActivity(new Intent(this, SettingsActivity.class));
             finish();
             return true;

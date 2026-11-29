@@ -531,6 +531,7 @@ public class VideoActivity extends Activity {
 
     private void playVideo() {
         if (video == null) return;
+        stopAudioPlayback();
         streamRetryCount = 0;
         showVideoLoadingUI();
         new Handler().post(new Runnable() {
@@ -2112,6 +2113,8 @@ public class VideoActivity extends Activity {
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         getMenuInflater().inflate(R.menu.menu_video, menu);
+        menu.findItem(R.id.action_audio_only).setVisible(NotPipe.SDK >= 10);
+        menu.findItem(R.id.action_stop_audio).setVisible(NotPipe.SDK >= 10);
         return true;
     }
 
@@ -2140,8 +2143,49 @@ public class VideoActivity extends Activity {
         } else if (itemId == R.id.action_full_screen) {
             enterFullscreenByConfig();
             return true;
+        } else if (itemId == R.id.action_audio_only && NotPipe.SDK >= 10) {
+            playAudioOnly();
+            return true;
+        } else if (itemId == R.id.action_stop_audio && NotPipe.SDK >= 10) {
+            stopAudioPlayback();
+            return true;
         }
         return super.onOptionsItemSelected(item);
+    }
+
+    private void playAudioOnly() {
+        if (video == null || videoId == null || videoId.length() == 0) return;
+        ArrayList<String> ids = new ArrayList<String>();
+        ArrayList<String> titles = new ArrayList<String>();
+        ids.add(videoId);
+        titles.add(video.title);
+        List<VideoInfo> related = relatedVideos.isEmpty() ? video.related : relatedVideos;
+        if (related != null) {
+            for (VideoInfo item : related) {
+                if (item.id != null && item.id.length() > 0 && !ids.contains(item.id)) {
+                    ids.add(item.id);
+                    titles.add(item.title);
+                }
+            }
+        }
+        VideoStream preferred = isUsingMetadataUrl ? Manager.getInstance().resolveVideoStream(api) : videoStream;
+        Intent playback = new Intent(this, AudioPlaybackService.class)
+                .putStringArrayListExtra(AudioPlaybackService.EXTRA_TRACK_IDS, ids)
+                .putStringArrayListExtra(AudioPlaybackService.EXTRA_TRACK_TITLES, titles);
+        if (preferred != null) playback.putExtra(AudioPlaybackService.EXTRA_PREFERRED_HOST, preferred.getHost());
+
+        if (resolveStreamTask != null) resolveStreamTask.cancel(true);
+        if (downloadVideoTask != null) downloadVideoTask.cancel(true);
+        if (retryRunnable != null) retryHandler.removeCallbacks(retryRunnable);
+        resetVideo();
+        restoreVideoUI();
+        startService(playback);
+        startActivity(new Intent(this, AudioPlayerActivity.class));
+    }
+
+    private void stopAudioPlayback() {
+        if (NotPipe.SDK < 10) return;
+        stopService(new Intent(this, AudioPlaybackService.class));
     }
 
     private void enterFullscreenByConfig() {
@@ -2706,6 +2750,7 @@ public class VideoActivity extends Activity {
      * and performs stream re-resolution.
      */
     private void applyQuality(String newQuality) {
+        stopAudioPlayback();
         config.setPreferredQuality(newQuality);
         ConfigManager.getInstance().saveConfig(config);
         config = ConfigManager.getInstance().getConfig();

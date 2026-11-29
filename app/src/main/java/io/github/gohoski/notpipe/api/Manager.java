@@ -15,8 +15,11 @@ import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Random;
+
+import cc.nnproject.json.JSONException;
 
 import io.github.gohoski.notpipe.NotPipe;
 import io.github.gohoski.notpipe.R;
@@ -201,6 +204,50 @@ public class Manager {
      */
     public interface InstanceAttemptListener {
         void onInstanceAttempt(VideoStream instance);
+    }
+
+    /**
+     * @param host the configured playback host to prefer
+     * @return its audio-capable video instance, or null if unavailable
+     */
+    public VideoStream findAudioVideoInstance(String host) {
+        if (host == null) return null;
+        for (VideoStream candidate : new ArrayList<VideoStream>(videoInstances)) {
+            if (candidate instanceof AudioStream && host.equals(candidate.getHost())) return candidate;
+        }
+        return null;
+    }
+
+    /**
+     * Resolves an audio track using the configured video instances with audio support.
+     *
+     * @param videoId the YouTube video ID
+     * @param preferred the current video instance, if available
+     * @return the proxied audio-only URL
+     * @throws IOException if no configured instance can supply a compatible track
+     */
+    public String getAudioUrl(String videoId, VideoStream preferred) throws IOException {
+        List<VideoStream> candidates = new ArrayList<VideoStream>(videoInstances);
+        Collections.shuffle(candidates, random);
+        if (preferred instanceof AudioStream && candidates.remove(preferred)) {
+            candidates.add(0, preferred);
+        }
+
+        Throwable lastError = null;
+        for (VideoStream candidate : candidates) {
+            if (Thread.currentThread().isInterrupted()) throw new IOException("Audio lookup interrupted");
+            if (!(candidate instanceof AudioStream)) continue;
+            try {
+                return ((AudioStream) candidate).getAudioUrl(videoId);
+            } catch (IOException e) {
+                lastError = e;
+            } catch (JSONException e) {
+                lastError = e;
+            }
+        }
+        IOException error = new IOException("No compatible audio stream from configured instances");
+        error.initCause(lastError);
+        throw error;
     }
 
     public String getVideoUrl(String videoId, String quality, int timeout, VideoStream[] successfulInstance) throws IOException {

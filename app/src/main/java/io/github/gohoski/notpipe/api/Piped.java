@@ -22,7 +22,7 @@ import io.github.gohoski.notpipe.http.HttpRequest;
 /**
  * Created by Gleb on 05.06.2026.
  */
-class Piped implements Metadata, VideoStream {
+class Piped implements AudioStream, Metadata, VideoStream {
     private String baseUrl, proxyUrl;
     Piped(String baseUrl, String proxyUrl) {
         this.baseUrl = baseUrl;
@@ -116,6 +116,27 @@ class Piped implements Metadata, VideoStream {
         HttpRequest req = new HttpRequest(baseUrl, "/streams/" + id);
         JSONArray videoStreams = JSON.getObject(HttpClient.executeToString(req)).getArray("videoStreams");
         return Utils.parseUrl(proxyUrl, videoStreams.getObject(videoStreams.size()-1).getString("url"));
+    }
+
+    /** {@inheritDoc} */
+    public String getAudioUrl(String videoId) throws IOException {
+        HttpRequest request = new HttpRequest(baseUrl, "/streams/" + videoId);
+        JSONArray streams = JSON.getObject(HttpClient.executeToString(request)).getArray("audioStreams");
+        String bestUrl = null;
+        int bestBitrate = -1;
+        for (int i = 0; i < streams.size(); i++) {
+            JSONObject stream = streams.getObject(i);
+            if (!"audio/mp4".equals(stream.getString("mimeType", ""))
+                    || !"mp4a.40.2".equals(stream.getString("codec", ""))) continue;
+            String url = stream.getString("url", "");
+            int bitrate = stream.getInt("bitrate", 0);
+            if (url.length() > 0 && bitrate > bestBitrate) {
+                bestUrl = url;
+                bestBitrate = bitrate;
+            }
+        }
+        if (bestUrl == null) throw new IOException("No AAC-LC audio stream from Piped");
+        return Utils.parseUrl(proxyUrl, bestUrl);
     }
 
     @Override

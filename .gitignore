@@ -17,3 +17,5 @@ render.experimental.xml
 *.keystore
 *.hprof
 opencode.json
+Stuff.txt
+.logs/

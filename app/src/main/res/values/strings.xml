@@ -183,4 +183,21 @@
     <string name="instance_connect_failed">Failed to connect to this instance.</string>
     <string name="fetch_video_url_failed">Failed to fetch video URL</string>
     <string name="download_failed_retries">Download failed after multiple attempts.</string>
+    <string name="audio_only">Audio only</string>
+    <string name="stop_audio">Stop audio</string>
+    <string name="audio_previous">Previous track</string>
+    <string name="audio_next">Next track</string>
+    <string name="audio_pause">Pause</string>
+    <string name="audio_seek">Track position</string>
+    <string name="audio_no_track">No audio playing</string>
+    <string name="audio_zero_time" translatable="false">0:00</string>
+    <string name="loading_audio_stream">Finding an audio-only stream…</string>
+    <string name="audio_stream_unavailable">No compatible audio stream is available from your configured instances.</string>
+    <string name="audio_test">Audio playback test</string>
+    <string name="audio_test_url">Direct audio file URL</string>
+    <string name="audio_test_play">Play</string>
+    <string name="audio_test_stop">Stop</string>
+    <string name="audio_test_invalid_url">Enter an HTTP or HTTPS audio file URL.</string>
+    <string name="audio_test_failed">Could not play the audio file.</string>
+    <string name="audio_test_focus_denied">Audio playback is unavailable while another app has audio focus.</string>
 </resources>

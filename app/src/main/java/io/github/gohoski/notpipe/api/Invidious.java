@@ -26,7 +26,7 @@ import io.github.gohoski.notpipe.Utils;
  * Implementation of Invidious API (https://docs.invidious.io/api/)
  */
 
-class Invidious implements Metadata, VideoStream {
+class Invidious implements AudioStream, Metadata, VideoStream {
     private String baseUrl;
     private static final int VIDEO_THUMB = 4;
     private static final int AUTHOR_THUMB = 2;
@@ -126,6 +126,28 @@ class Invidious implements Metadata, VideoStream {
         HttpRequest req = new HttpRequest(baseUrl, "/api/v1/videos/"+id+"?local=true");
         JSONObject json = JSON.getObject(HttpClient.executeToString(req));
         return Utils.parseUrl(baseUrl, json.getArray("formatStreams").getObject(0).getString("url"));
+    }
+
+    /** {@inheritDoc} */
+    public String getAudioUrl(String videoId) throws IOException {
+        HttpRequest request = new HttpRequest.Builder(baseUrl, "/api/v1/videos/" + videoId)
+                .addParam("local", "true").build();
+        JSONArray streams = JSON.getObject(HttpClient.executeToString(request)).getArray("adaptiveFormats");
+        String bestUrl = null;
+        int bestBitrate = -1;
+        for (int i = 0; i < streams.size(); i++) {
+            JSONObject stream = streams.getObject(i);
+            String type = stream.getString("type", "");
+            if (!type.startsWith("audio/mp4;") || type.indexOf("\"mp4a.40.2\"") < 0) continue;
+            String url = stream.getString("url", "");
+            int bitrate = stream.getInt("bitrate", 0);
+            if (url.length() > 0 && bitrate > bestBitrate) {
+                bestUrl = url;
+                bestBitrate = bitrate;
+            }
+        }
+        if (bestUrl == null) throw new IOException("No AAC-LC audio stream from Invidious");
+        return Utils.parseUrl(baseUrl, bestUrl);
     }
 
     @Override public List<Comment> getComments(String id) throws IOException {
