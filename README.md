@@ -1,9 +1,14 @@
-This is a fork of notPipe but with some Youtube Music features. WIP!
+This is a fork of notPipe but with some Youtube Music features. WIP! Very early project. Don't expect too much.
+The app is being tested live by myself for whole day on my Xperia Z1 with stock Android 4.3 (.290) then I write off what was annoying and it better. 
+
+Considering:
+- playlists
+
 
 v0.1.0 - 30 November 2026
 - Added cover thumbnails and artist/channel names to the Audio-only player
 - Added an editable "Up next" queue with "Play next" and "Remove from queue"
-- Added "Prefer music" to skip recognized non-music videos during autoplay for example an brainrot video won't jumpscare you while listening sad music
+- Added "Prefer music" to skip recognized non-music videos during autoplay for example an brainrot video won't jumpscare you while listening sad music with Bart in background
 - Added .m4a downloads and a Saved audio library for offline playback
 - Added a "Now playing" row to the main screen, and a "Resume last session" option that restores the queue and playback position
 
