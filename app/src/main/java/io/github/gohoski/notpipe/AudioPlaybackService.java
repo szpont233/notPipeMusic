@@ -16,46 +16,60 @@ import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.AsyncTask;
 import android.os.Binder;
+import android.os.Handler;
 import android.os.IBinder;
 import android.os.PowerManager;
 import android.util.Log;
 import android.widget.RemoteViews;
 import android.widget.Toast;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 
+import io.github.gohoski.notpipe.api.AudioSource;
 import io.github.gohoski.notpipe.api.Manager;
 import io.github.gohoski.notpipe.api.VideoStream;
 import io.github.gohoski.notpipe.data.VideoInfo;
 
 /**
- * Created by Codex on 29.11.2026.
+ * Created by realkanio with Codex on 29.11.2026.
  * Owns the audio queue and player independently of the activity lifecycle.
  */
 @TargetApi(10)
 public class AudioPlaybackService extends Service implements MediaPlayer.OnPreparedListener,
         MediaPlayer.OnCompletionListener, MediaPlayer.OnErrorListener, MediaPlayer.OnSeekCompleteListener {
-    static final String EXTRA_TRACK_IDS = "audio_track_ids";
-    static final String EXTRA_TRACK_TITLES = "audio_track_titles";
+    static final String EXTRA_QUEUE = "audio_queue";
+    static final String EXTRA_SAVED_TRACK = "audio_saved_track";
+    static final String ACTION_RESUME = "io.github.gohoski.notpipe.RESUME_AUDIO";
     static final String EXTRA_PREFERRED_HOST = "audio_preferred_host";
     private static final int NO_SEEK = -1;
     private static final String TAG = "AudioPlaybackService";
     private static final int NOTIFICATION_ID = 1;
 
     private final PlaybackBinder binder = new PlaybackBinder();
-    private final ArrayList<String> trackIds = new ArrayList<String>();
-    private final ArrayList<String> trackTitles = new ArrayList<String>();
+    private final ArrayList<AudioTrack> queue = new ArrayList<AudioTrack>();
+    private final Handler handler = new Handler();
+    private AudioStore store;
+    private AudioDownload download;
     private int trackIndex = -1;
     private int trackVersion;
+    private int queueVersion;
+    private int resumeOffset;
+    private int attemptedPosition;
+    private String playNextId;
+    private boolean offlineQueue;
+    private boolean localSource;
+    private boolean loadRelated;
     private String preferredHost;
     private Uri directUrl;
     private MediaPlayer player;
     private AudioManager audioManager;
     private AudioManager.OnAudioFocusChangeListener audioFocusListener;
     private WifiManager.WifiLock wifiLock;
-    private AsyncTask<Void, Void, Uri> streamLookup;
+    private AsyncTask<Void, Void, AudioSource> streamLookup;
     private AsyncTask<Void, Void, List<VideoInfo>> relatedLookup;
     private boolean prepared;
     private boolean playWhenReady;
@@ -66,6 +80,13 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
     private int activeSeek = NO_SEEK;
     private int errorMessage;
     private int duration;
+
+    private final Runnable checkpoint = new Runnable() {
+        public void run() {
+            savePosition();
+            handler.postDelayed(this, 5000);
+        }
+    };
 
     private final BroadcastReceiver audioBecomingNoisy = new BroadcastReceiver() {
         @Override
@@ -100,60 +121,112 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
             return START_NOT_STICKY;
         }
 
-        ArrayList<String> ids = intent.getStringArrayListExtra(EXTRA_TRACK_IDS);
-        ArrayList<String> titles = intent.getStringArrayListExtra(EXTRA_TRACK_TITLES);
-        Uri url = intent.getData();
-        boolean hasQueue = ids != null && titles != null && !ids.isEmpty() && ids.size() == titles.size();
-        if (!hasQueue && !isRemoteUrl(url)) {
-            stopSelf(startId);
+        if (ACTION_RESUME.equals(intent.getAction())) {
+            if (!hasSession()) {
+                AudioStore.Session session = store.readSession();
+                if (session != null) {
+                    startQueue(session.tracks, session.index, session.position, session.host, session.playNext,
+                            session.offline, false);
+                } else {
+                    stopSelf(startId);
+                }
+            }
             return START_NOT_STICKY;
         }
 
-        cancelRelatedLookup();
-        trackIds.clear();
-        trackTitles.clear();
-        directUrl = hasQueue ? null : url;
-        preferredHost = intent.getStringExtra(EXTRA_PREFERRED_HOST);
-        if (hasQueue) {
-            trackIds.addAll(ids);
-            trackTitles.addAll(titles);
+        String savedId = intent.getStringExtra(EXTRA_SAVED_TRACK);
+        if (savedId != null) {
+            List<AudioTrack> saved = store.getSavedTracks();
+            int index = AudioTrack.indexOf(saved, savedId);
+            if (index >= 0) {
+                startQueue(saved, index, 0, null, null, true, false);
+            } else {
+                Toast.makeText(this, R.string.audio_saved_missing, Toast.LENGTH_SHORT).show();
+                if (!hasSession()) stopSelf(startId);
+            }
+            return START_NOT_STICKY;
         }
-        selectTrack(0);
+
+        ArrayList<AudioTrack> tracks = AudioTrack.decodeQueue(intent.getStringExtra(EXTRA_QUEUE));
+        if (!tracks.isEmpty()) {
+            startQueue(tracks, 0, 0, intent.getStringExtra(EXTRA_PREFERRED_HOST), null, false, tracks.size() == 1);
+        } else if (isRemoteUrl(intent.getData())) {
+            savePosition();
+            cancelRelatedLookup();
+            queue.clear();
+            queueVersion++;
+            preferredHost = null;
+            directUrl = intent.getData();
+            offlineQueue = false;
+            loadRelated = false;
+            selectTrack(0, 0, false);
+        } else if (!hasSession()) {
+            stopSelf(startId);
+        }
         return START_NOT_STICKY;
+    }
+
+    private void startQueue(List<AudioTrack> tracks, int index, int offset, String host, String playNext,
+                            boolean offline, boolean fetchRelated) {
+        cancelRelatedLookup();
+        queue.clear();
+        queue.addAll(tracks);
+        queueVersion++;
+        directUrl = null;
+        playNextId = playNext;
+        preferredHost = host;
+        offlineQueue = offline;
+        loadRelated = fetchRelated;
+        selectTrack(index, offset, false);
     }
 
     /** Registers for headphone and other audio-route disconnections. */
     @Override
     public void onCreate() {
         super.onCreate();
+        store = new AudioStore(this);
         audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
         registerReceiver(audioBecomingNoisy, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY));
+        handler.postDelayed(checkpoint, 5000);
     }
 
-    private void selectTrack(int index) {
+    private void selectTrack(int index, int offset, boolean automatic) {
         cancelStreamLookup();
         releasePlayback();
         trackIndex = index;
         trackVersion++;
+        AudioTrack current = getCurrentTrack();
+        if (current != null && current.id.equals(playNextId)) playNextId = null;
+        resumeOffset = Math.max(0, offset);
+        attemptedPosition = resumeOffset;
         errorMessage = 0;
         playWhenReady = true;
         startForeground(NOTIFICATION_ID, createNotification());
+        saveQueue();
         if (directUrl != null) {
-            preparePlayer(directUrl);
+            preparePlayer(directUrl, null);
         } else {
-            resolveTrack(trackIds.get(index));
+            AudioTrack track = queue.get(index);
+            File saved = store.findFile(track.id);
+            if (saved != null) {
+                preparePlayer(null, saved);
+            } else if (offlineQueue) {
+                showPlaybackError(R.string.audio_saved_missing);
+            } else {
+                resolveTrack(track, automatic);
+            }
         }
     }
 
-    private void resolveTrack(final String videoId) {
+    private void resolveTrack(final AudioTrack track, final boolean automatic) {
         final String host = preferredHost;
-        streamLookup = new AsyncTask<Void, Void, Uri>() {
+        streamLookup = new AsyncTask<Void, Void, AudioSource>() {
             @Override
-            protected Uri doInBackground(Void... ignored) {
+            protected AudioSource doInBackground(Void... ignored) {
                 try {
                     Manager manager = Manager.getInstance();
                     VideoStream preferred = manager.findAudioVideoInstance(host);
-                    return Uri.parse(manager.getAudioUrl(videoId, preferred));
+                    return manager.getAudioSource(track.id, preferred);
                 } catch (IOException e) {
                     if (!isCancelled()) e.printStackTrace();
                     return null;
@@ -161,22 +234,34 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
             }
 
             @Override
-            protected void onPostExecute(Uri url) {
+            protected void onPostExecute(AudioSource source) {
                 if (streamLookup != this) return;
                 streamLookup = null;
-                if (isRemoteUrl(url)) {
-                    preparePlayer(url);
-                } else {
+                Uri url = source == null ? null : Uri.parse(source.url);
+                if (!isRemoteUrl(url)) {
                     showPlaybackError(R.string.audio_stream_unavailable);
+                    return;
+                }
+                AudioTrack updated = track.withSource(source);
+                if (updated != track) {
+                    queue.set(trackIndex, updated);
+                    queueVersion++;
+                    saveQueue();
+                }
+                if (automatic && playWhenReady && shouldSkip(updated)) {
+                    if (!advanceAutomatically()) showPlaybackError(R.string.audio_music_skipped);
+                } else {
+                    preparePlayer(url, null);
                 }
             }
         };
-        streamLookup.execute();
+        executeAudioTask(streamLookup);
     }
 
     private void loadRelatedIfNeeded() {
-        if (trackIds.size() != 1 || relatedLookup != null) return;
-        final String videoId = trackIds.get(0);
+        if (!loadRelated || queue.isEmpty() || relatedLookup != null) return;
+        loadRelated = false;
+        final String videoId = queue.get(0).id;
         relatedLookup = new AsyncTask<Void, Void, List<VideoInfo>>() {
             @Override
             protected List<VideoInfo> doInBackground(Void... ignored) {
@@ -193,19 +278,17 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
                 if (relatedLookup != this) return;
                 relatedLookup = null;
                 if (related == null) return;
-                for (VideoInfo item : related) {
-                    if (item.id != null && item.id.length() > 0 && !trackIds.contains(item.id)) {
-                        trackIds.add(item.id);
-                        trackTitles.add(item.title);
-                    }
-                }
+                AudioTrack.addVideos(queue, related);
+                queueVersion++;
+                saveQueue();
             }
         };
-        relatedLookup.execute();
+        executeAudioTask(relatedLookup);
     }
 
-    private void preparePlayer(Uri url) {
+    private void preparePlayer(Uri url, File file) {
         try {
+            localSource = file != null;
             keepWifiAwake();
             player = new MediaPlayer();
             player.setAudioStreamType(AudioManager.STREAM_MUSIC);
@@ -214,7 +297,16 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
             player.setOnCompletionListener(this);
             player.setOnErrorListener(this);
             player.setOnSeekCompleteListener(this);
-            player.setDataSource(url.toString());
+            if (file == null) {
+                player.setDataSource(url.toString());
+            } else {
+                FileInputStream input = new FileInputStream(file);
+                try {
+                    player.setDataSource(input.getFD());
+                } finally {
+                    input.close();
+                }
+            }
             player.prepareAsync();
         } catch (IOException e) {
             playbackFailed(e);
@@ -235,6 +327,8 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
             return;
         }
         prepared = true;
+        if (resumeOffset > 0 && duration > 0) seekTo(Math.min(resumeOffset, duration - 1));
+        resumeOffset = 0;
         if (playWhenReady) {
             startPlayer();
         } else {
@@ -275,8 +369,8 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
         started = false;
         if (directUrl != null) {
             stopPlayback();
-        } else if (playWhenReady && hasNext()) {
-            next();
+        } else if (playWhenReady && advanceAutomatically()) {
+            return;
         } else {
             completed = true;
             seeking = false;
@@ -311,6 +405,9 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
     @Override
     public void onDestroy() {
         unregisterReceiver(audioBecomingNoisy);
+        handler.removeCallbacks(checkpoint);
+        savePosition();
+        cancelDownload();
         cancelStreamLookup();
         cancelRelatedLookup();
         releasePlayback();
@@ -324,9 +421,11 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
     }
 
     private void showPlaybackError(int message) {
+        attemptedPosition = getPosition();
         errorMessage = message;
         playWhenReady = false;
         releasePlayback();
+        resumeOffset = attemptedPosition;
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
         if (directUrl != null) {
             stopPlayback();
@@ -336,13 +435,15 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
     }
 
     void stopPlayback() {
+        savePosition();
         cancelStreamLookup();
         cancelRelatedLookup();
         releasePlayback();
-        trackIds.clear();
-        trackTitles.clear();
+        queue.clear();
+        queueVersion++;
         trackIndex = -1;
         directUrl = null;
+        playNextId = null;
         playWhenReady = false;
         errorMessage = 0;
         stopForeground(true);
@@ -350,7 +451,7 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
     }
 
     private void keepWifiAwake() {
-        if (wifiLock != null) return;
+        if (localSource || wifiLock != null) return;
         ConnectivityManager connectivity = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
         NetworkInfo network = connectivity.getActiveNetworkInfo();
         if (network == null || network.getType() != ConnectivityManager.TYPE_WIFI) return;
@@ -365,6 +466,7 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
         completed = false;
         duration = 0;
         seeking = false;
+        localSource = false;
         requestedSeek = NO_SEEK;
         activeSeek = NO_SEEK;
         if (player != null) {
@@ -394,15 +496,113 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
         return trackIndex >= 0;
     }
 
+    AudioTrack getCurrentTrack() {
+        return trackIndex >= 0 && trackIndex < queue.size() ? queue.get(trackIndex) : null;
+    }
+
+    int getCurrentIndex() {
+        return trackIndex;
+    }
+
+    int getQueueVersion() {
+        return queueVersion;
+    }
+
+    List<AudioTrack> copyQueue() {
+        return new ArrayList<AudioTrack>(queue);
+    }
+
+    void playFromQueue(String id) {
+        int index = AudioTrack.indexOf(queue, id);
+        if (index >= 0 && index != trackIndex) selectTrack(index, 0, false);
+    }
+
+    void playNext(String id) {
+        int index = AudioTrack.indexOf(queue, id);
+        if (index < 0 || index == trackIndex) return;
+        AudioTrack selected = queue.remove(index);
+        if (index < trackIndex) trackIndex--;
+        queue.add(trackIndex + 1, selected);
+        playNextId = id;
+        queueVersion++;
+        saveQueue();
+    }
+
+    void removeFromQueue(String id) {
+        int index = AudioTrack.indexOf(queue, id);
+        if (index < 0 || index == trackIndex) return;
+        queue.remove(index);
+        if (index < trackIndex) trackIndex--;
+        if (id.equals(playNextId)) playNextId = null;
+        queueVersion++;
+        saveQueue();
+    }
+
+    private boolean advanceAutomatically() {
+        for (int index = trackIndex + 1; index < queue.size(); index++) {
+            AudioTrack track = queue.get(index);
+            boolean requested = track.id.equals(playNextId);
+            if (requested) playNextId = null;
+            if (requested || !shouldSkip(track)) {
+                selectTrack(index, 0, !requested);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean shouldSkip(AudioTrack track) {
+        return !offlineQueue && store.prefersMusic() && !track.looksLikeMusic()
+                && (track.music == AudioSource.NOT_MUSIC || track.looksLikeSpokenContent());
+    }
+
+    AudioDownload getDownload() {
+        if (download != null && download.getStatus() == AsyncTask.Status.FINISHED) download = null;
+        return download;
+    }
+
+    void downloadCurrent() {
+        AudioTrack track = getCurrentTrack();
+        if (track == null || getDownload() != null || store.findFile(track.id) != null) return;
+        download = new AudioDownload(getApplicationContext(), store, track, preferredHost);
+        executeAudioTask(download);
+    }
+
+    void cancelDownload() {
+        AudioDownload task = getDownload();
+        if (task != null) task.cancelDownload();
+    }
+
+    private void saveQueue() {
+        AudioTrack track = getCurrentTrack();
+        if (track != null) {
+            store.saveSession(queue, track, preferredHost, playNextId, offlineQueue, checkpointPosition());
+        }
+    }
+
+    private void savePosition() {
+        if (getCurrentTrack() != null) store.savePosition(checkpointPosition());
+    }
+
+    private int checkpointPosition() {
+        return completed && requestedSeek == NO_SEEK ? 0 : getPosition();
+    }
+
+    private static void executeAudioTask(AsyncTask<Void, ?, ?> task) {
+        if (NotPipe.SDK >= 11) {
+            Parallel.execute(task);
+        } else {
+            task.execute();
+        }
+    }
+
     int getTrackVersion() {
         return trackVersion;
     }
 
     String getTrackTitle() {
-        if (trackIndex >= 0 && trackIndex < trackTitles.size()) {
-            String title = trackTitles.get(trackIndex);
-            if (title != null && title.length() > 0) return title;
-        }
+        AudioTrack track = getCurrentTrack();
+        if (track != null) return track.displayTitle();
         return getString(directUrl != null ? R.string.audio_test : R.string.audio_only);
     }
 
@@ -423,15 +623,15 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
     }
 
     boolean hasNext() {
-        return trackIndex >= 0 && trackIndex + 1 < trackIds.size();
+        return trackIndex >= 0 && trackIndex + 1 < queue.size();
     }
 
     void previous() {
-        if (hasPrevious()) selectTrack(trackIndex - 1);
+        if (hasPrevious()) selectTrack(trackIndex - 1, 0, false);
     }
 
     void next() {
-        if (hasNext()) selectTrack(trackIndex + 1);
+        if (hasNext()) selectTrack(trackIndex + 1, 0, false);
     }
 
     void togglePlayback() {
@@ -439,7 +639,7 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
         if (playWhenReady) {
             pausePlayback();
         } else if (errorMessage != 0) {
-            selectTrack(trackIndex);
+            selectTrack(trackIndex, attemptedPosition, false);
         } else {
             playWhenReady = true;
             if (prepared) startPlayer();
@@ -456,6 +656,7 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
             started = false;
             releaseAudioFocus();
             if (prepared) releaseWifiLock();
+            savePosition();
         }
     }
 
@@ -467,7 +668,7 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
         if (requestedSeek != NO_SEEK) return requestedSeek;
         if (seeking) return activeSeek;
         if (completed) return getDuration();
-        if (!prepared) return 0;
+        if (!prepared) return resumeOffset;
         try {
             return Math.max(0, player.getCurrentPosition());
         } catch (IllegalStateException e) {
@@ -498,6 +699,7 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
         if (seekPlayer != player || completed) return;
         seeking = false;
         if (requestedSeek != NO_SEEK) applySeek();
+        savePosition();
     }
 
     private void cancelStreamLookup() {
@@ -540,6 +742,13 @@ public class AudioPlaybackService extends Service implements MediaPlayer.OnPrepa
                     .setContentIntent(openApp)
                     .setOngoing(true)
                     .getNotification();
+        }
+    }
+
+    @TargetApi(11)
+    private static class Parallel {
+        static void execute(AsyncTask<Void, ?, ?> task) {
+            task.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
         }
     }
 }

@@ -7,6 +7,7 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.TimeZone;
 
 import cc.nnproject.json.JSON;
@@ -129,10 +130,11 @@ class Invidious implements AudioStream, Metadata, VideoStream {
     }
 
     /** {@inheritDoc} */
-    public String getAudioUrl(String videoId) throws IOException {
+    public AudioSource getAudioSource(String videoId) throws IOException {
         HttpRequest request = new HttpRequest.Builder(baseUrl, "/api/v1/videos/" + videoId)
                 .addParam("local", "true").build();
-        JSONArray streams = JSON.getObject(HttpClient.executeToString(request)).getArray("adaptiveFormats");
+        JSONObject response = JSON.getObject(HttpClient.executeToString(request));
+        JSONArray streams = response.getArray("adaptiveFormats");
         String bestUrl = null;
         int bestBitrate = -1;
         for (int i = 0; i < streams.size(); i++) {
@@ -147,7 +149,28 @@ class Invidious implements AudioStream, Metadata, VideoStream {
             }
         }
         if (bestUrl == null) throw new IOException("No AAC-LC audio stream from Invidious");
-        return Utils.parseUrl(baseUrl, bestUrl);
+        String genre = response.getString("genre", "");
+        String artist = getCreditedArtist(response);
+        int music = AudioSource.UNKNOWN;
+        if ("Music".equalsIgnoreCase(genre) || artist != null) {
+            music = AudioSource.MUSIC;
+        } else if (genre != null && genre.length() > 0) {
+            music = AudioSource.NOT_MUSIC;
+        }
+        return new AudioSource(Utils.parseUrl(baseUrl, bestUrl), artist, music);
+    }
+
+    private String getCreditedArtist(JSONObject response) {
+        JSONArray credits = response.getNullableArray("musicTracks");
+        if (credits == null || credits.size() != 1) return null;
+        JSONObject credit = credits.getObject(0, null);
+        if (credit == null) return null;
+        String song = credit.getString("song", "");
+        String title = response.getString("title", "");
+        if (song == null || song.length() == 0 || title == null
+                || title.toLowerCase(Locale.US).indexOf(song.toLowerCase(Locale.US)) < 0) return null;
+        String artist = credit.getString("artist", "");
+        return artist == null || artist.length() == 0 ? null : Utils.stripEmoji(artist);
     }
 
     @Override public List<Comment> getComments(String id) throws IOException {

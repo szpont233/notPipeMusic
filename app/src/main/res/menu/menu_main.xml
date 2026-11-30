@@ -9,6 +9,10 @@
         android:title="@string/about"
         android:icon="@android:drawable/ic_menu_info_details"/>
     <item
+        android:id="@+id/menu_audio_player"
+        android:title="@string/audio_only"
+        android:visible="false"/>
+    <item
         android:id="@+id/menu_audio_test"
         android:title="@string/audio_test"
         android:visible="false"/>

@@ -119,7 +119,7 @@ class Piped implements AudioStream, Metadata, VideoStream {
     }
 
     /** {@inheritDoc} */
-    public String getAudioUrl(String videoId) throws IOException {
+    public AudioSource getAudioSource(String videoId) throws IOException {
         HttpRequest request = new HttpRequest(baseUrl, "/streams/" + videoId);
         JSONArray streams = JSON.getObject(HttpClient.executeToString(request)).getArray("audioStreams");
         String bestUrl = null;
@@ -136,7 +136,7 @@ class Piped implements AudioStream, Metadata, VideoStream {
             }
         }
         if (bestUrl == null) throw new IOException("No AAC-LC audio stream from Piped");
-        return Utils.parseUrl(proxyUrl, bestUrl);
+        return new AudioSource(Utils.parseUrl(proxyUrl, bestUrl), null, AudioSource.UNKNOWN);
     }
 
     @Override

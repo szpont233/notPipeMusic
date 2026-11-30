@@ -223,10 +223,10 @@ public class Manager {
      *
      * @param videoId the YouTube video ID
      * @param preferred the current video instance, if available
-     * @return the proxied audio-only URL
+     * @return the proxied audio-only source
      * @throws IOException if no configured instance can supply a compatible track
      */
-    public String getAudioUrl(String videoId, VideoStream preferred) throws IOException {
+    public AudioSource getAudioSource(String videoId, VideoStream preferred) throws IOException {
         List<VideoStream> candidates = new ArrayList<VideoStream>(videoInstances);
         Collections.shuffle(candidates, random);
         if (preferred instanceof AudioStream && candidates.remove(preferred)) {
@@ -238,7 +238,7 @@ public class Manager {
             if (Thread.currentThread().isInterrupted()) throw new IOException("Audio lookup interrupted");
             if (!(candidate instanceof AudioStream)) continue;
             try {
-                return ((AudioStream) candidate).getAudioUrl(videoId);
+                return ((AudioStream) candidate).getAudioSource(videoId);
             } catch (IOException e) {
                 lastError = e;
             } catch (JSONException e) {

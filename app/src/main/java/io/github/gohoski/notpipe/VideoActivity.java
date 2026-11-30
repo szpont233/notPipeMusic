@@ -2155,23 +2155,13 @@ public class VideoActivity extends Activity {
 
     private void playAudioOnly() {
         if (video == null || videoId == null || videoId.length() == 0) return;
-        ArrayList<String> ids = new ArrayList<String>();
-        ArrayList<String> titles = new ArrayList<String>();
-        ids.add(videoId);
-        titles.add(video.title);
+        List<AudioTrack> queue = new ArrayList<AudioTrack>();
+        queue.add(new AudioTrack(video));
         List<VideoInfo> related = relatedVideos.isEmpty() ? video.related : relatedVideos;
-        if (related != null) {
-            for (VideoInfo item : related) {
-                if (item.id != null && item.id.length() > 0 && !ids.contains(item.id)) {
-                    ids.add(item.id);
-                    titles.add(item.title);
-                }
-            }
-        }
+        AudioTrack.addVideos(queue, related);
         VideoStream preferred = isUsingMetadataUrl ? Manager.getInstance().resolveVideoStream(api) : videoStream;
         Intent playback = new Intent(this, AudioPlaybackService.class)
-                .putStringArrayListExtra(AudioPlaybackService.EXTRA_TRACK_IDS, ids)
-                .putStringArrayListExtra(AudioPlaybackService.EXTRA_TRACK_TITLES, titles);
+                .putExtra(AudioPlaybackService.EXTRA_QUEUE, AudioTrack.encodeQueue(queue));
         if (preferred != null) playback.putExtra(AudioPlaybackService.EXTRA_PREFERRED_HOST, preferred.getHost());
 
         if (resolveStreamTask != null) resolveStreamTask.cancel(true);

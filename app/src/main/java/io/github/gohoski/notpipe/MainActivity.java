@@ -1,16 +1,20 @@
 package io.github.gohoski.notpipe;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.AsyncTask;
 import android.os.Bundle;
 import android.os.Handler;
+import android.os.IBinder;
 import android.text.Editable;
 import android.text.InputType;
+import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -83,6 +87,31 @@ public class MainActivity extends Activity implements InstancesUpdater.OnInstanc
     private boolean isDestroyedFlag = false;
 
     private TextView meStatus;
+    private AudioPlaybackService audioPlayback;
+    private boolean audioBound;
+    private boolean showingAudioPause = true;
+    private View nowPlayingRow;
+    private TextView nowPlayingTitle;
+    private ImageButton nowPlayingToggle;
+    private final Handler nowPlayingHandler = new Handler();
+    private final Runnable nowPlayingRefresh = new Runnable() {
+        public void run() {
+            updateNowPlaying();
+            if (audioBound) nowPlayingHandler.postDelayed(this, 650);
+        }
+    };
+    private final ServiceConnection audioConnection = new ServiceConnection() {
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            if (!audioBound) return;
+            audioPlayback = ((AudioPlaybackService.PlaybackBinder) binder).getService();
+            updateNowPlaying();
+        }
+
+        public void onServiceDisconnected(ComponentName name) {
+            audioPlayback = null;
+            updateNowPlaying();
+        }
+    };
     private View meChannelRow;
     private ImageView meChannelIcon;
     private TextView meChannelTitle;
@@ -194,6 +223,7 @@ public class MainActivity extends Activity implements InstancesUpdater.OnInstanc
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
+        if (NotPipe.SDK >= 10) setupNowPlaying();
 
         listView = (AbsListView) findViewById(R.id.videos);
         final ProgressBar loading = (ProgressBar) findViewById(R.id.loading);
@@ -493,7 +523,19 @@ public class MainActivity extends Activity implements InstancesUpdater.OnInstanc
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        bindNowPlaying();
+    }
+
+    @Override
     protected void onStop() {
+        nowPlayingHandler.removeCallbacks(nowPlayingRefresh);
+        if (audioBound) {
+            audioBound = false;
+            unbindService(audioConnection);
+        }
+        audioPlayback = null;
         super.onStop();
         // detach bitmaps while MainActivity is in the background
         if (listView != null) {
@@ -504,6 +546,49 @@ public class MainActivity extends Activity implements InstancesUpdater.OnInstanc
                 }
             }
         }
+    }
+
+    private void setupNowPlaying() {
+        nowPlayingRow = findViewById(R.id.now_playing_row);
+        nowPlayingTitle = (TextView) findViewById(R.id.now_playing_title);
+        nowPlayingToggle = (ImageButton) findViewById(R.id.now_playing_toggle);
+        nowPlayingTitle.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View view) {
+                openAudioPlayer();
+            }
+        });
+        nowPlayingToggle.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View view) {
+                if (audioPlayback != null) audioPlayback.togglePlayback();
+                updateNowPlaying();
+            }
+        });
+    }
+
+    private void bindNowPlaying() {
+        if (NotPipe.SDK < 10 || audioBound) return;
+        audioBound = bindService(new Intent(this, AudioPlaybackService.class), audioConnection, 0);
+        nowPlayingHandler.post(nowPlayingRefresh);
+    }
+
+    private void updateNowPlaying() {
+        if (nowPlayingRow == null) return;
+        boolean active = audioPlayback != null && audioPlayback.hasSession();
+        nowPlayingRow.setVisibility(active ? View.VISIBLE : View.GONE);
+        if (!active) return;
+        String label = getString(R.string.audio_now_playing_row, audioPlayback.getTrackTitle());
+        if (!TextUtils.equals(nowPlayingTitle.getText(), label)) nowPlayingTitle.setText(label);
+        boolean playing = audioPlayback.willPlay();
+        if (showingAudioPause != playing) {
+            showingAudioPause = playing;
+            nowPlayingToggle.setImageResource(playing ? android.R.drawable.ic_media_pause
+                    : android.R.drawable.ic_media_play);
+            nowPlayingToggle.setContentDescription(getText(playing ? R.string.audio_pause : R.string.audio_test_play));
+        }
+    }
+
+    private void openAudioPlayer() {
+        startActivity(new Intent(this, AudioPlayerActivity.class));
     }
 
     private View createTabIndicator(String title, int iconResId) {
@@ -1335,6 +1420,7 @@ public class MainActivity extends Activity implements InstancesUpdater.OnInstanc
     @Override
     public boolean onCreateOptionsMenu(Menu menu) {
         getMenuInflater().inflate(R.menu.menu_main, menu);
+        menu.findItem(R.id.menu_audio_player).setVisible(NotPipe.SDK >= 10);
         menu.findItem(R.id.menu_audio_test).setVisible(BuildConfig.DEBUG && NotPipe.SDK >= 10);
         return true;
     }
@@ -1353,7 +1439,8 @@ public class MainActivity extends Activity implements InstancesUpdater.OnInstanc
                 .setNegativeButton(android.R.string.cancel, null)
                 .setNeutralButton(R.string.audio_test_stop, new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface dialog, int which) {
-                        stopService(playback);
+                        if (audioPlayback != null) audioPlayback.stopPlayback();
+                        else stopService(playback);
                     }
                 })
                 .create();
@@ -1366,6 +1453,7 @@ public class MainActivity extends Activity implements InstancesUpdater.OnInstanc
                     return;
                 }
                 startService(playback.setData(url));
+                bindNowPlaying();
                 dialog.dismiss();
             }
         });
@@ -1436,7 +1524,10 @@ public class MainActivity extends Activity implements InstancesUpdater.OnInstanc
 
     @Override
     public boolean onOptionsItemSelected(MenuItem item) {
-        if (item.getItemId() == R.id.menu_audio_test && BuildConfig.DEBUG && NotPipe.SDK >= 10) {
+        if (item.getItemId() == R.id.menu_audio_player && NotPipe.SDK >= 10) {
+            openAudioPlayer();
+            return true;
+        } else if (item.getItemId() == R.id.menu_audio_test && BuildConfig.DEBUG && NotPipe.SDK >= 10) {
             showAudioPlaybackTest();
             return true;
         } else if (item.getItemId() == R.id.menu_settings) {
